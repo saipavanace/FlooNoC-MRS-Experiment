@@ -56,7 +56,6 @@ module tb_floo_axi_mesh;
   axi_in_req_t [NumX-1:0][NumY-1:0] cluster_in_buf_req;
   axi_in_rsp_t [NumX-1:0][NumY-1:0] cluster_in_buf_rsp;
 
-
   ///////////////////
   //   HBM Model   //
   ///////////////////
@@ -151,6 +150,7 @@ module tb_floo_axi_mesh;
         .ar_in_flight_o (                       ),
         .aw_in_flight_o (                       )
         );
+
     end
   end
 
@@ -174,10 +174,8 @@ module tb_floo_axi_mesh;
 
   initial begin
     wait(&end_of_sim);
-    // Wait for some time
-    repeat (2) @(posedge clk);
-    // Stop the simulation
-    $stop;
+    repeat (50) @(posedge clk);
+    $finish(0);
   end
 
 endmodule

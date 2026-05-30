@@ -443,7 +443,7 @@ initial begin
       // launch DUT
       drv.wait_tf(cause, err_type, burst_addr, error, last);
       if (error) begin
-        $display("[DMA%0d] Error: %s", JobId + 1, idma_pkg::err_type_t'(err_type));
+        $error("[DMA%0d] Error: %s", JobId + 1, idma_pkg::err_type_t'(err_type));
         $display("[DMA%0d] Cause: %s", JobId + 1, axi_pkg::resp_t'(cause));
         $display("[DMA%0d] Burst Address: 0x%0h", JobId + 1, burst_addr);
       end

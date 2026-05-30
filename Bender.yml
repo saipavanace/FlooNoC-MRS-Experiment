@@ -30,6 +30,7 @@ sources:
   # Level 1
   - hw/floo_cut.sv
   - hw/floo_fifo.sv
+  - hw/floo_rtl_random_throttle.sv
   - hw/floo_cdc.sv
   - hw/floo_route_select.sv
   - hw/floo_id_translation.sv

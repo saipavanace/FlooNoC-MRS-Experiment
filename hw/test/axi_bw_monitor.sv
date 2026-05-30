@@ -11,7 +11,13 @@ module axi_bw_monitor #(
   parameter type rsp_t    = logic,
   parameter int unsigned AxiIdWidth = 4,
   parameter int unsigned NumAxiIds = 2**AxiIdWidth,
-  parameter string Name = ""
+  parameter string Name = "",
+  parameter int unsigned ReadLatencyNearM = 103000,
+  parameter int unsigned ReadLatencyFailT = 200000,
+  parameter int unsigned WriteLatencyNearM = 103000,
+  parameter int unsigned WriteLatencyFailT = 200000,
+  parameter int unsigned CvarAlphaPct = 5,
+  parameter bit EnableMarginCheck = 1'b0
 ) (
   input logic clk_i,
   input logic en_i,
@@ -28,10 +34,17 @@ module axi_bw_monitor #(
   int unsigned aw_outstanding [NumAxiIds][$];
   int unsigned read_latency [$];
   int unsigned write_latency [$];
+  real read_latency_severity [$];
+  real write_latency_severity [$];
   real read_latency_mean;
   real write_latency_mean;
   real read_latency_stddev;
   real write_latency_stddev;
+  real read_latency_mrs;
+  real write_latency_mrs;
+  real read_latency_vmd;
+  real write_latency_vmd;
+  real block_mrs;
   real read_bw;
   real write_bw;
   real read_util;
@@ -40,8 +53,83 @@ module axi_bw_monitor #(
   int unsigned aw_cnt;
   int unsigned w_cnt;
   int unsigned r_cnt;
+  int unsigned read_latency_near_cnt;
+  int unsigned write_latency_near_cnt;
+  int unsigned read_latency_fail_cnt;
+  int unsigned write_latency_fail_cnt;
+  int unsigned read_latency_max;
+  int unsigned write_latency_max;
+  int unsigned read_latency_near_m;
+  int unsigned read_latency_fail_t;
+  int unsigned write_latency_near_m;
+  int unsigned write_latency_fail_t;
+  int unsigned cvar_alpha_pct;
+  bit enable_margin_check;
 
   int unsigned prev_r_last;
+
+  function automatic bit margin_boundary_configured(
+    input int unsigned near_m,
+    input int unsigned fail_t
+  );
+    return fail_t > near_m;
+  endfunction
+
+  function automatic real latency_severity(
+    input int unsigned latency,
+    input int unsigned near_m,
+    input int unsigned fail_t
+  );
+    if (!margin_boundary_configured(near_m, fail_t)) begin
+      return 0.0;
+    end else if (latency < near_m) begin
+      return 0.0;
+    end else if (latency > fail_t) begin
+      return 1.0;
+    end else begin
+      return $itor(latency - near_m) / $itor(fail_t - near_m);
+    end
+  endfunction
+
+  function automatic int unsigned cvar_tail_count(
+    input int unsigned sample_count,
+    input int unsigned alpha_pct
+  );
+    int unsigned pct;
+    pct = (alpha_pct == 0) ? 1 : alpha_pct;
+    if (pct > 100) begin
+      pct = 100;
+    end
+    cvar_tail_count = (sample_count * pct + 99) / 100;
+    if ((cvar_tail_count == 0) && (sample_count != 0)) begin
+      cvar_tail_count = 1;
+    end
+  endfunction
+
+  function automatic real cvar_alpha(
+    input real samples[$],
+    input int unsigned sample_count,
+    input int unsigned alpha_pct
+  );
+    real sorted[$];
+    real sum;
+    int unsigned sample_limit;
+    int unsigned tail_count;
+
+    if ((sample_count == 0) || (samples.size() == 0)) begin
+      return 0.0;
+    end
+
+    sorted = samples;
+    sorted.rsort();
+    tail_count = cvar_tail_count(sample_count, alpha_pct);
+    sample_limit = (sorted.size() < tail_count) ? sorted.size() : tail_count;
+    sum = 0.0;
+    for (int i = 0; i < sample_limit; i++) begin
+      sum += sorted[i];
+    end
+    return sum / $itor(tail_count);
+  endfunction
 
 
   initial begin
@@ -63,6 +151,25 @@ module axi_bw_monitor #(
   end
 
   initial begin
+    int unsigned enable_margin_check_plusarg;
+    read_latency_near_m = ReadLatencyNearM;
+    read_latency_fail_t = ReadLatencyFailT;
+    write_latency_near_m = WriteLatencyNearM;
+    write_latency_fail_t = WriteLatencyFailT;
+    cvar_alpha_pct = CvarAlphaPct;
+    enable_margin_check = EnableMarginCheck;
+    void'($value$plusargs("MRS_READ_LATENCY_M=%d", read_latency_near_m));
+    void'($value$plusargs("MRS_READ_LATENCY_T=%d", read_latency_fail_t));
+    void'($value$plusargs("MRS_WRITE_LATENCY_M=%d", write_latency_near_m));
+    void'($value$plusargs("MRS_WRITE_LATENCY_T=%d", write_latency_fail_t));
+    void'($value$plusargs("MRS_CVAR_ALPHA_PCT=%d", cvar_alpha_pct));
+    if ($test$plusargs("MRS_ENABLE_MARGIN_CHECK")) begin
+      enable_margin_check = 1'b1;
+    end
+    if ($value$plusargs("MRS_ENABLE_MARGIN_CHECK=%d", enable_margin_check_plusarg)) begin
+      enable_margin_check = (enable_margin_check_plusarg != 0);
+    end
+
     ar_cnt = 0;
     aw_cnt = 0;
     w_cnt = 0;
@@ -71,10 +178,21 @@ module axi_bw_monitor #(
     write_latency_mean = 0;
     read_latency_stddev = 0;
     write_latency_stddev = 0;
+    read_latency_mrs = 0;
+    write_latency_mrs = 0;
+    read_latency_vmd = 0;
+    write_latency_vmd = 0;
+    block_mrs = 0;
     read_bw = 0;
     write_bw = 0;
     read_util = 0;
     write_util = 0;
+    read_latency_near_cnt = 0;
+    write_latency_near_cnt = 0;
+    read_latency_fail_cnt = 0;
+    write_latency_fail_cnt = 0;
+    read_latency_max = 0;
+    write_latency_max = 0;
     prev_r_last = 1;
     @(posedge en_i);
     while(!end_of_sim_i) begin
@@ -93,12 +211,52 @@ module axi_bw_monitor #(
       if (rsp_i.r_valid && req_i.r_ready) begin
         r_cnt++;
         if (prev_r_last) begin
-          read_latency.push_back(cycle_cnt - ar_outstanding[rsp_i.r.id].pop_front());
+          int unsigned latency;
+          real severity;
+          latency = cycle_cnt - ar_outstanding[rsp_i.r.id].pop_front();
+          read_latency.push_back(latency);
+          if (latency > read_latency_max) begin
+            read_latency_max = latency;
+          end
+          severity = latency_severity(latency, read_latency_near_m, read_latency_fail_t);
+          if (severity > 0.0) begin
+            read_latency_severity.push_back(severity);
+            read_latency_vmd += severity;
+            read_latency_near_cnt++;
+          end
+          if (margin_boundary_configured(read_latency_near_m, read_latency_fail_t) &&
+              (latency > read_latency_fail_t)) begin
+            read_latency_fail_cnt++;
+            if (enable_margin_check) begin
+              $error("[MRS %s][ReadLatency] observed latency %0d exceeded failure threshold %0d",
+                     Name, latency, read_latency_fail_t);
+            end
+          end
         end
         prev_r_last = rsp_i.r.last;
       end
       if (rsp_i.b_valid && req_i.b_ready) begin
-        write_latency.push_back(cycle_cnt - aw_outstanding[rsp_i.b.id].pop_front());
+        int unsigned latency;
+        real severity;
+        latency = cycle_cnt - aw_outstanding[rsp_i.b.id].pop_front();
+        write_latency.push_back(latency);
+        if (latency > write_latency_max) begin
+          write_latency_max = latency;
+        end
+        severity = latency_severity(latency, write_latency_near_m, write_latency_fail_t);
+        if (severity > 0.0) begin
+          write_latency_severity.push_back(severity);
+          write_latency_vmd += severity;
+          write_latency_near_cnt++;
+        end
+        if (margin_boundary_configured(write_latency_near_m, write_latency_fail_t) &&
+            (latency > write_latency_fail_t)) begin
+          write_latency_fail_cnt++;
+          if (enable_margin_check) begin
+            $error("[MRS %s][WriteLatency] observed latency %0d exceeded failure threshold %0d",
+                   Name, latency, write_latency_fail_t);
+          end
+        end
       end
     end
 
@@ -143,10 +301,25 @@ module axi_bw_monitor #(
     read_util = real'(r_cnt) * 100 / real'(cycle_cnt);
     write_util = real'(w_cnt) * 100 / real'(cycle_cnt);
 
+    read_latency_mrs = cvar_alpha(read_latency_severity, read_latency.size(), cvar_alpha_pct);
+    write_latency_mrs = cvar_alpha(write_latency_severity, write_latency.size(), cvar_alpha_pct);
+    block_mrs = (read_latency_mrs > write_latency_mrs) ? read_latency_mrs : write_latency_mrs;
+
     $display("[Monitor %s][Read] Latency: %0.2f +- %0.2f, BW: %0.2f Bits/cycle, Util: %0.2f%%",
              Name, read_latency_mean, read_latency_stddev, read_bw, read_util);
     $display("[Monitor %s][Write] Latency: %0.2f +- %0.2f, BW: %0.2f Bits/cycle, Util: %0.2f%%",
              Name, write_latency_mean, write_latency_stddev, write_bw, write_util);
+    $display("[MRS %s][ReadLatency] obs=%0d near=%0d over_t=%0d max=%0d M=%0d T=%0d cvar_alpha=%0.2f mrs=%0.4f vmd=%0.4f",
+             Name, read_latency.size(), read_latency_near_cnt, read_latency_fail_cnt,
+             read_latency_max, read_latency_near_m, read_latency_fail_t,
+             $itor(cvar_alpha_pct) / 100.0,
+             read_latency_mrs, read_latency_vmd);
+    $display("[MRS %s][WriteLatency] obs=%0d near=%0d over_t=%0d max=%0d M=%0d T=%0d cvar_alpha=%0.2f mrs=%0.4f vmd=%0.4f",
+             Name, write_latency.size(), write_latency_near_cnt, write_latency_fail_cnt,
+             write_latency_max, write_latency_near_m, write_latency_fail_t,
+             $itor(cvar_alpha_pct) / 100.0,
+             write_latency_mrs, write_latency_vmd);
+    $display("[MRS Summary %s] block_mrs=%0.4f", Name, block_mrs);
   end
 
 endmodule

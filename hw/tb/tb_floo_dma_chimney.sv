@@ -185,7 +185,8 @@ module tb_floo_dma_chimney;
   axi_bw_monitor #(
     .req_t      ( axi_in_req_t  ),
     .rsp_t      ( axi_in_rsp_t  ),
-    .AxiIdWidth ( AxiInIdWidth  )
+    .AxiIdWidth ( AxiInIdWidth  ),
+    .Name       ( "dma_chimney" )
   ) i_axi_bw_monitor (
     .clk_i          ( clk             ),
     .en_i           ( rst_n           ),
@@ -199,7 +200,7 @@ module tb_floo_dma_chimney;
   initial begin
     wait(&end_of_sim);
     repeat (50) @(posedge clk);
-    $stop;
+    $finish(0);
   end
 
 endmodule

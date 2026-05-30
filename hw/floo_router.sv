@@ -41,6 +41,8 @@ module floo_router
   parameter bit          NoLoopback           = 1'b1,
   /// Select VC implementation
   parameter floo_pkg::vc_impl_e VcImpl        = floo_pkg::VcNaive,
+  /// Optional simulation throttle domain. Domain 0 is selected by default.
+  parameter int unsigned RtlThrottleDomain     = 0,
   /// Parameter for the reduction configuration
   parameter collect_op_be_cfg_t CollectiveCfg    = CollectiveSupportDefaultCfg,
   parameter reduction_cfg_t     RedCfg           = '0,
@@ -411,8 +413,10 @@ module floo_router
 
   // Vars to handle the output of the arbiter and the optinal fifos
   flit_t [NumOutput-1:0][NumVirtChannels-1:0] out_data, out_buffered_data;
+  flit_t [NumOutput-1:0][NumPhysChannels-1:0] out_vc_data;
   logic  [NumOutput-1:0][NumVirtChannels-1:0] out_valid, out_ready;
   logic  [NumOutput-1:0][NumVirtChannels-1:0] out_buffered_valid, out_buffered_ready;
+  logic  [NumOutput-1:0][NumVirtChannels-1:0] out_vc_valid, out_vc_ready;
 
   for (genvar out = 0; out < NumOutput; out++) begin : gen_output
 
@@ -480,11 +484,34 @@ module floo_router
       .valid_i  ( out_buffered_valid[out] ),
       .ready_o  ( out_buffered_ready[out] ),
       .data_i   ( out_buffered_data [out] ),
-      .ready_i  ( ready_i  [out] ),
-      .valid_o  ( valid_o  [out] ),
-      .data_o   ( data_o   [out] ),
+      .ready_i  ( out_vc_ready[out] ),
+      .valid_o  ( out_vc_valid[out] ),
+      .data_o   ( out_vc_data [out] ),
       .credit_i ( credit_i[out] )
     );
+
+`ifndef SYNTHESIS
+    floo_rtl_random_throttle #(
+      .NumVirtChannels ( NumVirtChannels  ),
+      .NumPhysChannels ( NumPhysChannels  ),
+      .InstanceId      ( out              ),
+      .Domain          ( RtlThrottleDomain ),
+      .flit_t          ( flit_t           )
+    ) i_rtl_random_throttle (
+      .clk_i,
+      .rst_ni,
+      .valid_i ( out_vc_valid[out] ),
+      .ready_o ( out_vc_ready [out] ),
+      .data_i  ( out_vc_data  [out] ),
+      .valid_o ( valid_o      [out] ),
+      .ready_i ( ready_i      [out] ),
+      .data_o  ( data_o       [out] )
+    );
+`else
+    assign valid_o[out] = out_vc_valid[out];
+    assign out_vc_ready[out] = ready_i[out];
+    assign data_o[out] = out_vc_data[out];
+`endif
   end
 
   if (VcImpl != VcPreemptValid) begin: gen_stbl_valin_assert

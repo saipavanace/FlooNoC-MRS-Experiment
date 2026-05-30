@@ -57,6 +57,7 @@ site
 
 # bender
 .bender
+/bender
 Bender.lock
 Bender.local
 deps
@@ -64,6 +65,7 @@ deps
 # Auto generated sources
 generated
 *.png
+*.pdf
 !util/traffic_visualizations/*.png
 hw/test/jobs
 
@@ -90,6 +92,8 @@ verible*
 scripts/spyglass/*
 
 # experiment outputs
+logs/
+/plan.txt
 util/output/*
 measurements
 

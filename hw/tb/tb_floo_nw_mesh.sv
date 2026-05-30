@@ -248,6 +248,7 @@ module tb_floo_nw_mesh;
         .ar_in_flight_o (                           ),
         .aw_in_flight_o (                           )
       );
+
     end
   end
 
@@ -277,10 +278,8 @@ module tb_floo_nw_mesh;
 
   initial begin
     wait(&end_of_sim);
-    // Wait for some time
-    repeat (2) @(posedge clk);
-    // Stop the simulation
-    $stop;
+    repeat (50) @(posedge clk);
+    $finish(0);
   end
 
 endmodule

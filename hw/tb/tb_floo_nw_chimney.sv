@@ -389,7 +389,8 @@ module tb_floo_nw_chimney;
 
   initial begin
     wait(&end_of_sim);
-    $stop;
+    repeat (50) @(posedge clk);
+    $finish(0);
   end
 
 

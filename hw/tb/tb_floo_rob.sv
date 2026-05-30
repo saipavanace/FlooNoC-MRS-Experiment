@@ -154,6 +154,21 @@ module tb_floo_rob;
     .axi_resp_i ( node_mst_rsp  )
   );
 
+  axi_bw_monitor #(
+    .req_t      ( axi_in_req_t                    ),
+    .rsp_t      ( axi_in_rsp_t                    ),
+    .AxiIdWidth ( floo_test_pkg::AxiCfg.InIdWidth ),
+    .Name       ( "rob_router"                    )
+  ) i_axi_bw_monitor (
+    .clk_i          ( clk          ),
+    .en_i           ( rst_n        ),
+    .end_of_sim_i   ( &end_of_sim  ),
+    .req_i          ( node_mst_req ),
+    .rsp_i          ( node_mst_rsp ),
+    .ar_in_flight_o (              ),
+    .aw_in_flight_o (              )
+  );
+
   floo_axi_chimney #(
     .AxiCfg             ( floo_test_pkg::AxiCfg         ),
     .ChimneyCfg         ( RoBChimneyCfg                 ), // Needs RoB
@@ -192,6 +207,7 @@ module tb_floo_rob;
     .flit_t           ( floo_req_generic_flit_t ),
     .InFifoDepth      ( 2                       ),
     .RouteAlgo        ( floo_pkg::XYRouting     ),
+    .RtlThrottleDomain( 1                       ),
     .id_t             ( id_t                    )
   ) i_floo_req_router (
     .clk_i          ( clk                     ),
@@ -217,6 +233,7 @@ module tb_floo_rob;
     .flit_t           ( floo_rsp_generic_flit_t ),
     .InFifoDepth      ( 2                       ),
     .RouteAlgo        ( floo_pkg::XYRouting     ),
+    .RtlThrottleDomain( 2                       ),
     .id_t             ( id_t                    )
   ) i_floo_rsp_router (
     .clk_i          ( clk                     ),
@@ -350,7 +367,8 @@ module tb_floo_rob;
 
   initial begin
     wait(&end_of_sim);
-    $stop;
+    repeat (50) @(posedge clk);
+    $finish(0);
   end
 
 
