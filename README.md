@@ -384,6 +384,39 @@ and generated images. This keeps the GitHub repository source-focused. The
 final dataset is embedded in this README and in `maxMrs.py` for reproducible
 figure generation.
 
+## Citation
+
+The README and scripts now document the full MRS experiment flow in this fork:
+global-alpha multi-boundary MRS, 10000-transaction `tb_floo_rob` traffic,
+controlled RTL throttling, parsed CSV output, and Max-MRS plotting. For
+citations, keep the software citation for this fork separate from the upstream
+FlooNoC paper citation.
+
+BibTeX for this repository:
+
+```bibtex
+@software{floonoc_mrs_fork_2026,
+  author = {{ETH Zurich and University of Bologna}},
+  title = {FlooNoC Margin Risk Score Experiment Fork},
+  year = {2026},
+  url = {git@gitlab.arteris.com:hardware/hw-ncr.git},
+  note = {Branch: Ncore3.7/develop, accessed 2026-06-01}
+}
+```
+
+BibTeX for the upstream FlooNoC paper:
+
+```bibtex
+@article{fischer2023floonoc,
+  author = {Fischer, Tim and Rogenmoser, Michael and Cavalcante, Matheus and Gurkaynak, Frank and Benini, Luca},
+  title = {FlooNoC: A Multi-Tb/s Wide NoC for Heterogeneous AXI4 Traffic},
+  journal = {IEEE Micro},
+  year = {2023},
+  doi = {10.1109/MDAT.2023.3306720},
+  url = {https://ieeexplore.ieee.org/document/10225380}
+}
+```
+
 ## License
 
 This fork preserves the upstream FlooNoC license headers. See `LICENSE` for the
