@@ -16,8 +16,8 @@ module tb_floo_rob;
   localparam time ApplTime = 2ns;
   localparam time TestTime = 8ns;
 
-  localparam int unsigned NumReads = 1000;
-  localparam int unsigned NumWrites = 1000;
+  localparam int unsigned NumReads = 5000;
+  localparam int unsigned NumWrites = 5000;
 
   localparam int unsigned NumSlaves = 4;
 
@@ -84,6 +84,73 @@ module tb_floo_rob;
   end
 
   logic [1:0] end_of_sim;
+  logic [31:0] b_rob_occupancy;
+
+  assign b_rob_occupancy =
+      i_floo_axi_chimney.i_b_rob.gen_simpl_rob.i_rob.status_cnt_q;
+
+  function automatic bit margin_boundary_configured(
+    input int unsigned near_m,
+    input int unsigned fail_t
+  );
+    return fail_t > near_m;
+  endfunction
+
+  function automatic real boundary_severity(
+    input int unsigned value,
+    input int unsigned near_m,
+    input int unsigned fail_t
+  );
+    if (!margin_boundary_configured(near_m, fail_t)) begin
+      return 0.0;
+    end else if (value < near_m) begin
+      return 0.0;
+    end else if (value > fail_t) begin
+      return 1.0;
+    end else begin
+      return $itor(value - near_m) / $itor(fail_t - near_m);
+    end
+  endfunction
+
+  function automatic int unsigned cvar_tail_count(
+    input int unsigned sample_count,
+    input int unsigned alpha_pct
+  );
+    int unsigned pct;
+    pct = (alpha_pct == 0) ? 1 : alpha_pct;
+    if (pct > 100) begin
+      pct = 100;
+    end
+    cvar_tail_count = (sample_count * pct + 99) / 100;
+    if ((cvar_tail_count == 0) && (sample_count != 0)) begin
+      cvar_tail_count = 1;
+    end
+  endfunction
+
+  function automatic real cvar_alpha(
+    input real samples[$],
+    input int unsigned sample_count,
+    input int unsigned alpha_pct
+  );
+    real sorted[$];
+    real sum;
+    int unsigned sample_limit;
+    int unsigned tail_count;
+
+    if ((sample_count == 0) || (samples.size() == 0)) begin
+      return 0.0;
+    end
+
+    sorted = samples;
+    sorted.rsort();
+    tail_count = cvar_tail_count(sample_count, alpha_pct);
+    sample_limit = (sorted.size() < tail_count) ? sorted.size() : tail_count;
+    sum = 0.0;
+    for (int i = 0; i < sample_limit; i++) begin
+      sum += sorted[i];
+    end
+    return sum / $itor(tail_count);
+  endfunction
 
   clk_rst_gen #(
     .ClkPeriod    ( CyclTime ),
@@ -369,6 +436,71 @@ module tb_floo_rob;
     wait(&end_of_sim);
     repeat (50) @(posedge clk);
     $finish(0);
+  end
+
+  initial begin : i_b_rob_occupancy_mrs
+    int unsigned rob_occupancy_near_m;
+    int unsigned rob_occupancy_fail_t;
+    int unsigned cvar_alpha_pct;
+    int unsigned enable_margin_check_plusarg;
+    bit enable_margin_check;
+    int unsigned obs_cnt;
+    int unsigned near_cnt;
+    int unsigned fail_cnt;
+    int unsigned max_occupancy;
+    real severity;
+    real severity_samples[$];
+    real rob_occupancy_mrs;
+    real rob_occupancy_vmd;
+
+    rob_occupancy_near_m = 14;
+    rob_occupancy_fail_t = 42;
+    cvar_alpha_pct = 1;
+    enable_margin_check = 1'b0;
+    void'($value$plusargs("MRS_ROB_OCCUPANCY_M=%d", rob_occupancy_near_m));
+    void'($value$plusargs("MRS_ROB_OCCUPANCY_T=%d", rob_occupancy_fail_t));
+    void'($value$plusargs("MRS_CVAR_ALPHA_PCT=%d", cvar_alpha_pct));
+    if ($test$plusargs("MRS_ENABLE_MARGIN_CHECK")) begin
+      enable_margin_check = 1'b1;
+    end
+    if ($value$plusargs("MRS_ENABLE_MARGIN_CHECK=%d", enable_margin_check_plusarg)) begin
+      enable_margin_check = (enable_margin_check_plusarg != 0);
+    end
+
+    obs_cnt = 0;
+    near_cnt = 0;
+    fail_cnt = 0;
+    max_occupancy = 0;
+    rob_occupancy_vmd = 0.0;
+    @(posedge rst_n);
+    while (!(&end_of_sim)) begin
+      @(posedge clk);
+      obs_cnt++;
+      if (b_rob_occupancy > max_occupancy) begin
+        max_occupancy = b_rob_occupancy;
+      end
+      severity = boundary_severity(b_rob_occupancy, rob_occupancy_near_m,
+                                   rob_occupancy_fail_t);
+      if (severity > 0.0) begin
+        severity_samples.push_back(severity);
+        rob_occupancy_vmd += severity;
+        near_cnt++;
+      end
+      if (margin_boundary_configured(rob_occupancy_near_m, rob_occupancy_fail_t) &&
+          (b_rob_occupancy > rob_occupancy_fail_t)) begin
+        fail_cnt++;
+        if (enable_margin_check) begin
+          $error("[MRS rob_router][RobOccupancy] observed occupancy %0d exceeded failure threshold %0d",
+                 b_rob_occupancy, rob_occupancy_fail_t);
+        end
+      end
+    end
+
+    rob_occupancy_mrs = cvar_alpha(severity_samples, obs_cnt, cvar_alpha_pct);
+    $display("[MRS rob_router][RobOccupancy] obs=%0d near=%0d over_t=%0d max=%0d M=%0d T=%0d cvar_alpha=%0.2f mrs=%0.4f vmd=%0.4f",
+             obs_cnt, near_cnt, fail_cnt, max_occupancy, rob_occupancy_near_m,
+             rob_occupancy_fail_t, $itor(cvar_alpha_pct) / 100.0,
+             rob_occupancy_mrs, rob_occupancy_vmd);
   end
 
 

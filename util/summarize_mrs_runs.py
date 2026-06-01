@@ -19,10 +19,25 @@ OUTPUT_FIELDS = [
     "observed_transaction_count",
     "read_observations",
     "write_observations",
+    "outstanding_observations",
+    "rob_occupancy_observations",
+    "maximum_read_request_age_cycles",
+    "maximum_write_request_age_cycles",
     "maximum_request_age_cycles",
+    "maximum_outstanding_depth",
+    "maximum_rob_occupancy",
     "near_miss_events",
+    "latency_near_miss_events",
+    "outstanding_near_miss_events",
+    "rob_occupancy_near_miss_events",
     "latency_over_t_count",
+    "outstanding_over_t_count",
+    "rob_occupancy_over_t_count",
     "timeout_boundary_mrs",
+    "read_latency_mrs",
+    "write_latency_mrs",
+    "outstanding_depth_mrs",
+    "rob_occupancy_mrs",
     "block_level_mrs",
     "rtl_throttle_enable",
     "rtl_throttle_max_delay",
@@ -76,10 +91,25 @@ def collect_mrs_by_source(mrs_rows):
     by_source = defaultdict(lambda: {
         "read_observations": 0,
         "write_observations": 0,
+        "outstanding_observations": 0,
+        "rob_occupancy_observations": 0,
+        "maximum_read_request_age_cycles": 0,
+        "maximum_write_request_age_cycles": 0,
         "maximum_request_age_cycles": 0,
+        "maximum_outstanding_depth": 0,
+        "maximum_rob_occupancy": 0,
         "near_miss_events": 0,
+        "latency_near_miss_events": 0,
+        "outstanding_near_miss_events": 0,
+        "rob_occupancy_near_miss_events": 0,
         "latency_over_t_count": 0,
+        "outstanding_over_t_count": 0,
+        "rob_occupancy_over_t_count": 0,
         "timeout_boundary_mrs": 0.0,
+        "read_latency_mrs": 0.0,
+        "write_latency_mrs": 0.0,
+        "outstanding_depth_mrs": 0.0,
+        "rob_occupancy_mrs": 0.0,
         "block_level_mrs": 0.0,
         "rtl_throttle_events": 0,
         "rtl_added_delay_cycles": 0,
@@ -106,17 +136,59 @@ def collect_mrs_by_source(mrs_rows):
 
             out["read_observations"] += read_obs
             out["write_observations"] += write_obs
-            out["near_miss_events"] += read_near + write_near
+            out["latency_near_miss_events"] += read_near + write_near
             out["latency_over_t_count"] += read_over_t + write_over_t
+            out["maximum_read_request_age_cycles"] = max(
+                out["maximum_read_request_age_cycles"], read_max
+            )
+            out["maximum_write_request_age_cycles"] = max(
+                out["maximum_write_request_age_cycles"], write_max
+            )
             out["maximum_request_age_cycles"] = max(
                 out["maximum_request_age_cycles"], read_max, write_max
             )
             out["timeout_boundary_mrs"] = max(
                 out["timeout_boundary_mrs"], read_mrs, write_mrs
             )
+            out["read_latency_mrs"] = max(out["read_latency_mrs"], read_mrs)
+            out["write_latency_mrs"] = max(out["write_latency_mrs"], write_mrs)
             out["block_level_mrs"] = max(
                 out["block_level_mrs"], to_float(row.get("block_mrs"))
             )
+
+        if row.get("outstanding_obs", "") != "":
+            out["outstanding_observations"] += to_int(row.get("outstanding_obs"))
+            out["outstanding_near_miss_events"] += to_int(row.get("outstanding_near"))
+            out["outstanding_over_t_count"] += to_int(row.get("outstanding_over_t"))
+            out["maximum_outstanding_depth"] = max(
+                out["maximum_outstanding_depth"], to_int(row.get("outstanding_max"))
+            )
+            out["outstanding_depth_mrs"] = max(
+                out["outstanding_depth_mrs"], to_float(row.get("outstanding_mrs"))
+            )
+            out["block_level_mrs"] = max(
+                out["block_level_mrs"], to_float(row.get("outstanding_mrs"))
+            )
+
+        if row.get("rob_occupancy_obs", "") != "":
+            out["rob_occupancy_observations"] += to_int(row.get("rob_occupancy_obs"))
+            out["rob_occupancy_near_miss_events"] += to_int(row.get("rob_occupancy_near"))
+            out["rob_occupancy_over_t_count"] += to_int(row.get("rob_occupancy_over_t"))
+            out["maximum_rob_occupancy"] = max(
+                out["maximum_rob_occupancy"], to_int(row.get("rob_occupancy_max"))
+            )
+            out["rob_occupancy_mrs"] = max(
+                out["rob_occupancy_mrs"], to_float(row.get("rob_occupancy_mrs"))
+            )
+            out["block_level_mrs"] = max(
+                out["block_level_mrs"], to_float(row.get("rob_occupancy_mrs"))
+            )
+
+        out["near_miss_events"] = (
+            out["latency_near_miss_events"]
+            + out["outstanding_near_miss_events"]
+            + out["rob_occupancy_near_miss_events"]
+        )
 
         if row.get("throttle_events", "") != "":
             out["rtl_throttle_events"] += to_int(row.get("throttle_events"))
@@ -143,7 +215,11 @@ def main():
         pass_rate = 100.0 if manifest.get("pass") == "pass" else 0.0
         observed = mrs["read_observations"] + mrs["write_observations"]
         block_mrs = mrs["block_level_mrs"]
-        over_t = mrs["latency_over_t_count"]
+        over_t = (
+            mrs["latency_over_t_count"]
+            + mrs["outstanding_over_t_count"]
+            + mrs["rob_occupancy_over_t_count"]
+        )
 
         rows.append({
             "run_id": manifest.get("run_id", ""),
@@ -153,10 +229,25 @@ def main():
             "observed_transaction_count": observed,
             "read_observations": mrs["read_observations"],
             "write_observations": mrs["write_observations"],
+            "outstanding_observations": mrs["outstanding_observations"],
+            "rob_occupancy_observations": mrs["rob_occupancy_observations"],
+            "maximum_read_request_age_cycles": mrs["maximum_read_request_age_cycles"],
+            "maximum_write_request_age_cycles": mrs["maximum_write_request_age_cycles"],
             "maximum_request_age_cycles": mrs["maximum_request_age_cycles"],
+            "maximum_outstanding_depth": mrs["maximum_outstanding_depth"],
+            "maximum_rob_occupancy": mrs["maximum_rob_occupancy"],
             "near_miss_events": mrs["near_miss_events"],
+            "latency_near_miss_events": mrs["latency_near_miss_events"],
+            "outstanding_near_miss_events": mrs["outstanding_near_miss_events"],
+            "rob_occupancy_near_miss_events": mrs["rob_occupancy_near_miss_events"],
             "latency_over_t_count": over_t,
+            "outstanding_over_t_count": mrs["outstanding_over_t_count"],
+            "rob_occupancy_over_t_count": mrs["rob_occupancy_over_t_count"],
             "timeout_boundary_mrs": f"{mrs['timeout_boundary_mrs']:.4f}",
+            "read_latency_mrs": f"{mrs['read_latency_mrs']:.4f}",
+            "write_latency_mrs": f"{mrs['write_latency_mrs']:.4f}",
+            "outstanding_depth_mrs": f"{mrs['outstanding_depth_mrs']:.4f}",
+            "rob_occupancy_mrs": f"{mrs['rob_occupancy_mrs']:.4f}",
             "block_level_mrs": f"{block_mrs:.4f}",
             "rtl_throttle_enable": manifest.get("throttle_enable", ""),
             "rtl_throttle_max_delay": manifest.get("throttle_max_delay", ""),

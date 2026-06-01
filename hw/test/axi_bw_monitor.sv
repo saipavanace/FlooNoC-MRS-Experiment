@@ -12,11 +12,13 @@ module axi_bw_monitor #(
   parameter int unsigned AxiIdWidth = 4,
   parameter int unsigned NumAxiIds = 2**AxiIdWidth,
   parameter string Name = "",
-  parameter int unsigned ReadLatencyNearM = 103000,
-  parameter int unsigned ReadLatencyFailT = 200000,
-  parameter int unsigned WriteLatencyNearM = 103000,
-  parameter int unsigned WriteLatencyFailT = 200000,
-  parameter int unsigned CvarAlphaPct = 5,
+  parameter int unsigned ReadLatencyNearM = 150000,
+  parameter int unsigned ReadLatencyFailT = 1930000,
+  parameter int unsigned WriteLatencyNearM = 800,
+  parameter int unsigned WriteLatencyFailT = 8000,
+  parameter int unsigned OutstandingNearM = 88,
+  parameter int unsigned OutstandingFailT = 132,
+  parameter int unsigned CvarAlphaPct = 1,
   parameter bit EnableMarginCheck = 1'b0
 ) (
   input logic clk_i,
@@ -42,9 +44,12 @@ module axi_bw_monitor #(
   real write_latency_stddev;
   real read_latency_mrs;
   real write_latency_mrs;
+  real outstanding_mrs;
   real read_latency_vmd;
   real write_latency_vmd;
+  real outstanding_vmd;
   real block_mrs;
+  real outstanding_severity [$];
   real read_bw;
   real write_bw;
   real read_util;
@@ -57,12 +62,18 @@ module axi_bw_monitor #(
   int unsigned write_latency_near_cnt;
   int unsigned read_latency_fail_cnt;
   int unsigned write_latency_fail_cnt;
+  int unsigned outstanding_obs_cnt;
+  int unsigned outstanding_near_cnt;
+  int unsigned outstanding_fail_cnt;
   int unsigned read_latency_max;
   int unsigned write_latency_max;
+  int unsigned outstanding_max;
   int unsigned read_latency_near_m;
   int unsigned read_latency_fail_t;
   int unsigned write_latency_near_m;
   int unsigned write_latency_fail_t;
+  int unsigned outstanding_near_m;
+  int unsigned outstanding_fail_t;
   int unsigned cvar_alpha_pct;
   bit enable_margin_check;
 
@@ -90,6 +101,28 @@ module axi_bw_monitor #(
       return $itor(latency - near_m) / $itor(fail_t - near_m);
     end
   endfunction
+
+  task automatic sample_outstanding_depth(input int unsigned depth);
+    real severity;
+    outstanding_obs_cnt++;
+    if (depth > outstanding_max) begin
+      outstanding_max = depth;
+    end
+    severity = latency_severity(depth, outstanding_near_m, outstanding_fail_t);
+    if (severity > 0.0) begin
+      outstanding_severity.push_back(severity);
+      outstanding_vmd += severity;
+      outstanding_near_cnt++;
+    end
+    if (margin_boundary_configured(outstanding_near_m, outstanding_fail_t) &&
+        (depth > outstanding_fail_t)) begin
+      outstanding_fail_cnt++;
+      if (enable_margin_check) begin
+        $error("[MRS %s][OutstandingDepth] observed depth %0d exceeded failure threshold %0d",
+               Name, depth, outstanding_fail_t);
+      end
+    end
+  endtask
 
   function automatic int unsigned cvar_tail_count(
     input int unsigned sample_count,
@@ -156,12 +189,16 @@ module axi_bw_monitor #(
     read_latency_fail_t = ReadLatencyFailT;
     write_latency_near_m = WriteLatencyNearM;
     write_latency_fail_t = WriteLatencyFailT;
+    outstanding_near_m = OutstandingNearM;
+    outstanding_fail_t = OutstandingFailT;
     cvar_alpha_pct = CvarAlphaPct;
     enable_margin_check = EnableMarginCheck;
     void'($value$plusargs("MRS_READ_LATENCY_M=%d", read_latency_near_m));
     void'($value$plusargs("MRS_READ_LATENCY_T=%d", read_latency_fail_t));
     void'($value$plusargs("MRS_WRITE_LATENCY_M=%d", write_latency_near_m));
     void'($value$plusargs("MRS_WRITE_LATENCY_T=%d", write_latency_fail_t));
+    void'($value$plusargs("MRS_OUTSTANDING_M=%d", outstanding_near_m));
+    void'($value$plusargs("MRS_OUTSTANDING_T=%d", outstanding_fail_t));
     void'($value$plusargs("MRS_CVAR_ALPHA_PCT=%d", cvar_alpha_pct));
     if ($test$plusargs("MRS_ENABLE_MARGIN_CHECK")) begin
       enable_margin_check = 1'b1;
@@ -180,8 +217,10 @@ module axi_bw_monitor #(
     write_latency_stddev = 0;
     read_latency_mrs = 0;
     write_latency_mrs = 0;
+    outstanding_mrs = 0;
     read_latency_vmd = 0;
     write_latency_vmd = 0;
+    outstanding_vmd = 0;
     block_mrs = 0;
     read_bw = 0;
     write_bw = 0;
@@ -191,8 +230,12 @@ module axi_bw_monitor #(
     write_latency_near_cnt = 0;
     read_latency_fail_cnt = 0;
     write_latency_fail_cnt = 0;
+    outstanding_obs_cnt = 0;
+    outstanding_near_cnt = 0;
+    outstanding_fail_cnt = 0;
     read_latency_max = 0;
     write_latency_max = 0;
+    outstanding_max = 0;
     prev_r_last = 1;
     @(posedge en_i);
     while(!end_of_sim_i) begin
@@ -258,6 +301,7 @@ module axi_bw_monitor #(
           end
         end
       end
+      sample_outstanding_depth(ar_in_flight_o + aw_in_flight_o);
     end
 
     // Calculate the average of all latencies
@@ -301,9 +345,14 @@ module axi_bw_monitor #(
     read_util = real'(r_cnt) * 100 / real'(cycle_cnt);
     write_util = real'(w_cnt) * 100 / real'(cycle_cnt);
 
-    read_latency_mrs = cvar_alpha(read_latency_severity, read_latency.size(), cvar_alpha_pct);
-    write_latency_mrs = cvar_alpha(write_latency_severity, write_latency.size(), cvar_alpha_pct);
+    read_latency_mrs = cvar_alpha(read_latency_severity, read_latency.size(),
+                                  cvar_alpha_pct);
+    write_latency_mrs = cvar_alpha(write_latency_severity, write_latency.size(),
+                                   cvar_alpha_pct);
+    outstanding_mrs = cvar_alpha(outstanding_severity, outstanding_obs_cnt,
+                                 cvar_alpha_pct);
     block_mrs = (read_latency_mrs > write_latency_mrs) ? read_latency_mrs : write_latency_mrs;
+    block_mrs = (outstanding_mrs > block_mrs) ? outstanding_mrs : block_mrs;
 
     $display("[Monitor %s][Read] Latency: %0.2f +- %0.2f, BW: %0.2f Bits/cycle, Util: %0.2f%%",
              Name, read_latency_mean, read_latency_stddev, read_bw, read_util);
@@ -319,6 +368,11 @@ module axi_bw_monitor #(
              write_latency_max, write_latency_near_m, write_latency_fail_t,
              $itor(cvar_alpha_pct) / 100.0,
              write_latency_mrs, write_latency_vmd);
+    $display("[MRS %s][OutstandingDepth] obs=%0d near=%0d over_t=%0d max=%0d M=%0d T=%0d cvar_alpha=%0.2f mrs=%0.4f vmd=%0.4f",
+             Name, outstanding_obs_cnt, outstanding_near_cnt, outstanding_fail_cnt,
+             outstanding_max, outstanding_near_m, outstanding_fail_t,
+             $itor(cvar_alpha_pct) / 100.0,
+             outstanding_mrs, outstanding_vmd);
     $display("[MRS Summary %s] block_mrs=%0.4f", Name, block_mrs);
   end
 

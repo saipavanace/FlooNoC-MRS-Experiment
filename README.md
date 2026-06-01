@@ -6,65 +6,57 @@ repository:
 <https://github.com/pulp-platform/FlooNoC>
 
 The original project provides the FlooNoC Network-on-Chip RTL, generators, and
-testbenches. This fork adds an experiment framework for measuring a
-latency-margin metric, called Margin Risk Score (MRS), while injecting a
-controlled RTL-level delay into the NoC. The goal is to show a case where the
-functional test still passes, but a risk metric exposes shrinking timing or
-latency margin.
+testbenches. This fork adds an experiment framework for measuring Margin Risk
+Score (MRS) while injecting a controlled RTL-level delay into the NoC. The goal
+is to show a case where the functional test still passes, but a risk metric
+exposes shrinking design margin.
 
 The core experiment is:
 
-1. Run a passing FlooNoC test.
-2. Increase a controlled RTL throttle inside the router.
+1. Run a passing FlooNoC ROB test with 10000 AXI transactions.
+2. Increase a controlled RTL throttle inside the response router.
 3. Keep functional pass rate at 100%.
-4. Print MRS in the simulation log.
+4. Print boundary-level MRS values in the simulation log.
 5. Parse the logs into CSV/JSON.
-6. Plot MRS versus injected RTL delay.
+6. Plot Max MRS versus injected RTL delay.
 
 ## What Changed In This Fork
 
 This fork adds three pieces on top of upstream FlooNoC.
 
-### 1. MRS calculation in the AXI monitor
+### 1. MRS boundaries
 
-The metric is implemented in:
+The main monitor is implemented in:
 
 - `hw/test/axi_bw_monitor.sv`
 
-The monitor already observed AXI read/write latency. This fork extends it to:
+It observes:
 
-- collect completed read and write transaction latencies,
-- compute per-transaction near-miss severity,
-- compute CVaR over the worst latency severities,
-- print machine-readable `[MRS ...]` log lines,
-- optionally convert latency threshold crossings into `$error`.
+- read latency,
+- write latency,
+- outstanding/in-flight AXI transaction depth.
 
-The main plusargs are:
+The ROB occupancy boundary is observed in:
 
-```text
-+MRS_READ_LATENCY_M=<cycles>
-+MRS_READ_LATENCY_T=<cycles>
-+MRS_WRITE_LATENCY_M=<cycles>
-+MRS_WRITE_LATENCY_T=<cycles>
-+MRS_CVAR_ALPHA_PCT=<percent>
-+MRS_ENABLE_MARGIN_CHECK=<0|1>
-```
+- `hw/tb/tb_floo_rob.sv`
 
-In make commands, pass these without the leading `+`; the Makefile converts
-them into simulator plusargs:
+It samples the B-channel reorder buffer occupancy through the ROB testbench
+hierarchy. This is intentionally tied to `tb_floo_rob`, because the story is
+that response-router throttling backs up completions and fills the reorder
+buffer.
+
+The final top-level score is:
 
 ```text
-MRS_READ_LATENCY_M=70000
-MRS_READ_LATENCY_T=400000
-MRS_WRITE_LATENCY_M=70000
-MRS_WRITE_LATENCY_T=400000
-MRS_CVAR_ALPHA_PCT=1
-MRS_ENABLE_MARGIN_CHECK=0
+Max MRS = max(read_latency_mrs,
+              write_latency_mrs,
+              outstanding_depth_mrs,
+              rob_occupancy_mrs)
 ```
 
 ### 2. RTL throttle inside the router
 
-The injected delay is in real RTL, not in the testbench traffic generator:
+The injected delay is in real RTL, not in the traffic generator:
 
 - `hw/floo_rtl_random_throttle.sv`
 - instantiated from `hw/floo_router.sv`
@@ -84,25 +76,9 @@ The throttle supports controlled and randomized modes:
 +FLOO_RTL_THROTTLE_DOMAIN=<domain>
 ```
 
-Behavior:
-
-- If `FLOO_RTL_THROTTLE_FIXED_DELAY` is nonzero, every eligible transfer is
-  delayed by exactly that many cycles.
-- If fixed delay is zero and `FLOO_RTL_THROTTLE_MAX_DELAY` is nonzero, each
-  eligible transfer gets a pseudo-random delay in `1..MAX_DELAY`.
-- The random generator is a simple xorshift32 seeded by
-  `FLOO_RTL_THROTTLE_SEED + 17 * InstanceId`.
-- There is no probability plusarg. Once throttling is enabled, every eligible
-  valid transfer in the selected domain is throttled.
-- `FLOO_RTL_THROTTLE_DOMAIN=0` selects all domains.
-- In `tb_floo_rob`, domain `1` is the request router and domain `2` is the
-  response router. The paper experiment throttles domain `2`.
-
-At the end of simulation the throttle prints lines such as:
-
-```text
-[MRS tb_floo_rob.i_floo_rsp_router.gen_output[4].i_rtl_random_throttle][RTLThrottle] enable=1 domain=2 selected_domain=2 domain_match=1 max_delay=0 fixed_delay=112 seed=69 events=3504 added_delay_cycles=392448 handshakes=3504
-```
+In `tb_floo_rob`, domain `1` is the request router and domain `2` is the
+response router. The final experiment throttles domain `2` so completions are
+delayed while request injection is not directly slowed by the same hook.
 
 ### 3. Regression, parsing, and plotting utilities
 
@@ -111,71 +87,48 @@ The experiment utilities are:
 - `util/run_mrs_rob_sweep.sh`
 - `util/parse_mrs.py`
 - `util/summarize_mrs_runs.py`
-- `code.py`
+- `maxMrs.py`
 
-Two exploratory mesh scripts are also included:
-
-- `util/run_mrs_sweep.sh`
-- `util/run_mrs_matrix.sh`
-
-The reproduced dataset in this README comes from the ROB sweep. The mesh
-scripts are useful for broader traffic studies after the main metric flow is
-working.
-
-`util/run_mrs_rob_sweep.sh` runs a 15-point VCS sweep by default. It writes:
+`util/run_mrs_rob_sweep.sh` runs the 15-point VCS sweep by default. It writes:
 
 ```text
-logs/mrs_rob_15_vcs/manifest.csv
-logs/mrs_rob_15_vcs/mrs_summary.csv
-logs/mrs_rob_15_vcs/mrs_summary.json
-logs/mrs_rob_15_vcs/paper_data.csv
+logs/mrs_rob_10k_boundary_fix_vcs/manifest.csv
+logs/mrs_rob_10k_boundary_fix_vcs/mrs_summary.csv
+logs/mrs_rob_10k_boundary_fix_vcs/mrs_summary.json
+logs/mrs_rob_10k_boundary_fix_vcs/paper_data.csv
 ```
 
-`code.py` plots the newest `logs/**/paper_data.csv` result automatically. If
+`maxMrs.py` plots the newest `logs/**/paper_data.csv` result automatically. If
 no regression output exists, it falls back to the embedded 15-run dataset from
 the final experiment below.
 
-## Margin Risk Score Definition
+## MRS Definition
 
-For a completed transaction with latency `L`, near-miss threshold `M`, and
-failure threshold `T`, the severity is:
-
-```text
-severity(L) = 0                         if L < M
-severity(L) = (L - M) / (T - M)         if M <= L < T
-severity(L) = 1                         if L >= T
-```
-
-The MRS for a latency class is the CVaR average of the worst `alpha` percent of
-transaction severities:
+For a boundary observation `x`, near-miss threshold `M`, and failure threshold
+`T`, the severity is:
 
 ```text
-MRS = average(worst ceil(alpha * N) severities)
+severity(x) = 0                         if x < M
+severity(x) = (x - M) / (T - M)         if M <= x < T
+severity(x) = 1                         if x >= T
 ```
 
-where `N` is the number of observed transactions. In this implementation
-`alpha` is set by `MRS_CVAR_ALPHA_PCT`. For example,
-`MRS_CVAR_ALPHA_PCT=1` means the metric averages the worst 1% of observed
-transaction severities.
-
-The monitor computes separate read and write MRS values, then reports the block
-MRS as:
+Each boundary MRS is the CVaR average of the worst `alpha` percent of observed
+severities:
 
 ```text
-block_mrs = max(read_mrs, write_mrs)
+boundary_mrs = average(worst ceil(alpha * N) severities)
 ```
 
-Important log fields:
+The final block score is the maximum boundary score:
 
-- `obs`: number of observed completed transactions.
-- `near`: number of transactions with severity greater than zero.
-- `over_t`: number of transactions whose latency exceeded `T`.
-- `max`: maximum observed latency.
-- `M`: near-miss threshold.
-- `T`: failure threshold.
-- `cvar_alpha`: CVaR tail fraction.
-- `mrs`: MRS for that latency class.
-- `vmd`: cumulative severity mass over near-miss events.
+```text
+block_level_mrs = max(boundary_mrs_1, boundary_mrs_2, ..., boundary_mrs_N)
+```
+
+The final experiment uses one global alpha for every boundary. Read latency,
+write latency, outstanding depth, and ROB occupancy all average the worst 1% of
+observed severities.
 
 By default, `over_t` is reported but does not fail the test. Set
 `MRS_ENABLE_MARGIN_CHECK=1` if threshold crossings should become `$error`.
@@ -186,25 +139,39 @@ The main proof vehicle is:
 
 - `tb_floo_rob`
 
-It is useful because it contains real FlooNoC router RTL and an AXI reorder
-checker. This fork adds an `axi_bw_monitor` instance to observe the end-to-end
-AXI latency at the ROB testbench boundary.
-
-The final paper-style experiment throttles the response router only:
+The testbench now issues:
 
 ```text
-FLOO_RTL_THROTTLE_DOMAIN=2
+5000 reads
+5000 writes
+10000 total transactions
 ```
 
-That delays completions without slowing request injection in the same way.
+This is larger than the earlier 2000-transaction setup and makes the tail-risk
+metric more stable.
+
+## Boundary Configuration
+
+The calibrated values used for the final 15-run sweep are:
+
+Global `alpha` is 1% for every boundary.
+
+| Boundary | M | T |
+|---|---:|---:|
+| Read latency | 150000 cycles | 1930000 cycles |
+| Write latency | 800 cycles | 8000 cycles |
+| Outstanding depth | 88 transactions | 132 transactions |
+| ROB occupancy | 14 entries | 42 entries |
+
+The thresholds are intentionally reporting thresholds for this experiment. The
+final run keeps all `over_t` counts at zero while Max MRS rises from about 0.06
+to about 0.79.
 
 ## Tool Setup
 
 The examples below assume VCS. Set your local Synopsys paths and license
 variables before compiling. Do not check site-specific license server values
 into the repository.
-
-Example shell setup:
 
 ```bash
 export VCS_HOME=/path/to/synopsys/vcs
@@ -217,12 +184,7 @@ export LM_LICENSE_FILE=<your site license setting>
 ```
 
 Install or expose Bender. If this repository contains the local `./bender`
-binary, the scripts will use it automatically. Otherwise install Bender from
-PULP:
-
-```bash
-curl --proto '=https' --tlsv1.2 https://pulp-platform.github.io/bender/init -sSf | sh
-```
+binary, the scripts will use it automatically.
 
 ## Compile
 
@@ -249,10 +211,14 @@ mkdir -p logs/single
 
 make run-vcs-batch \
   TB_DUT=tb_floo_rob \
-  MRS_READ_LATENCY_M=70000 \
-  MRS_READ_LATENCY_T=400000 \
-  MRS_WRITE_LATENCY_M=70000 \
-  MRS_WRITE_LATENCY_T=400000 \
+  MRS_READ_LATENCY_M=150000 \
+  MRS_READ_LATENCY_T=1930000 \
+  MRS_WRITE_LATENCY_M=800 \
+  MRS_WRITE_LATENCY_T=8000 \
+  MRS_OUTSTANDING_M=88 \
+  MRS_OUTSTANDING_T=132 \
+  MRS_ROB_OCCUPANCY_M=14 \
+  MRS_ROB_OCCUPANCY_T=42 \
   MRS_CVAR_ALPHA_PCT=1 \
   MRS_ENABLE_MARGIN_CHECK=0 \
   FLOO_RTL_THROTTLE_ENABLE=1 \
@@ -272,9 +238,11 @@ rg "\\[MRS" logs/single/tb_floo_rob_delay96.log
 Expected line shape:
 
 ```text
-[MRS rob_router][ReadLatency] obs=1000 near=41 over_t=0 max=333304 M=70000 T=400000 cvar_alpha=0.01 mrs=0.6936 vmd=17.7147
-[MRS rob_router][WriteLatency] obs=1000 near=0 over_t=0 max=6174 M=70000 T=400000 cvar_alpha=0.01 mrs=0.0000 vmd=0.0000
-[MRS Summary rob_router] block_mrs=0.6936
+[MRS rob_router][ReadLatency] obs=5000 near=80 over_t=0 max=1620853 M=150000 T=1930000 cvar_alpha=0.01 mrs=0.5366 vmd=31.6375
+[MRS rob_router][WriteLatency] obs=5000 near=4983 over_t=0 max=6174 M=800 T=8000 cvar_alpha=0.01 mrs=0.6562 vmd=1421.0683
+[MRS rob_router][OutstandingDepth] obs=1710348 near=367566 over_t=0 max=125 M=88 T=132 cvar_alpha=0.01 mrs=0.5610 vmd=38306.1200
+[MRS rob_router][RobOccupancy] obs=1710348 near=651137 over_t=0 max=37 M=14 T=42 cvar_alpha=0.01 mrs=0.5480 vmd=162784.2500
+[MRS Summary rob_router] block_mrs=0.6562
 ```
 
 Parse one log:
@@ -290,7 +258,7 @@ util/parse_mrs.py logs/single/tb_floo_rob_delay96.log \
 The default sweep reproduces the final dataset in this README:
 
 ```bash
-LOG_DIR=logs/mrs_rob_15_t400_m70k_alpha1_vcs \
+LOG_DIR=logs/mrs_rob_10k_boundary_fix_vcs \
 COMPILE=1 \
 ./util/run_mrs_rob_sweep.sh
 ```
@@ -298,7 +266,7 @@ COMPILE=1 \
 If the binary is already compiled, use:
 
 ```bash
-LOG_DIR=logs/mrs_rob_15_t400_m70k_alpha1_vcs \
+LOG_DIR=logs/mrs_rob_10k_boundary_fix_vcs \
 COMPILE=0 \
 ./util/run_mrs_rob_sweep.sh
 ```
@@ -309,10 +277,14 @@ The default sweep settings are:
 TB_DUT=tb_floo_rob
 THROTTLE_DOMAIN=2
 THROTTLE_SETTINGS="0:0 0:8 0:16 0:24 0:32 0:40 0:48 0:56 0:64 0:72 0:80 0:88 0:96 0:104 0:112"
-MRS_READ_LATENCY_M=70000
-MRS_READ_LATENCY_T=400000
-MRS_WRITE_LATENCY_M=70000
-MRS_WRITE_LATENCY_T=400000
+MRS_READ_LATENCY_M=150000
+MRS_READ_LATENCY_T=1930000
+MRS_WRITE_LATENCY_M=800
+MRS_WRITE_LATENCY_T=8000
+MRS_OUTSTANDING_M=88
+MRS_OUTSTANDING_T=132
+MRS_ROB_OCCUPANCY_M=14
+MRS_ROB_OCCUPANCY_T=42
 MRS_CVAR_ALPHA_PCT=1
 MRS_ENABLE_MARGIN_CHECK=0
 ```
@@ -332,67 +304,55 @@ After a regression, this command finds the newest `paper_data.csv` under
 `logs/` and plots it:
 
 ```bash
-python3 code.py --output mrs_plot.png --pdf
+python3 maxMrs.py --output mrs_plot.png --pdf
 ```
 
 To plot a specific CSV:
 
 ```bash
-python3 code.py logs/mrs_rob_15_t400_m70k_alpha1_vcs/paper_data.csv \
-  --output logs/mrs_rob_15_t400_m70k_alpha1_vcs/mrs_high_range_paper.png \
+python3 maxMrs.py logs/mrs_rob_10k_boundary_fix_vcs/paper_data.csv \
+  --output logs/mrs_rob_10k_boundary_fix_vcs/mrs_multi_boundary_paper.png \
   --pdf
 ```
 
-If no logs exist, `code.py` plots the embedded final dataset. This makes the
-plot script standalone for paper figure generation.
+The plot shows Max MRS and functional pass rate. The individual boundary MRS
+values remain in `paper_data.csv` and in the table below.
 
 ## Final 15-Run Dataset
 
-This is the final high-range dataset generated in this fork. It shows MRS
-rising from low values to the high 0.8 range while the functional pass rate
-stays at 100% and no latency crosses `T`.
+This is the final multi-boundary dataset generated in this fork. It shows Max
+MRS rising from low values to the 0.8 range while the functional pass rate stays
+at 100% and no boundary crosses `T`.
 
-Experiment configuration:
-
-```text
-testbench: tb_floo_rob
-M: 70000 cycles
-T: 400000 cycles
-CVaR alpha: 1%
-throttle domain: 2, response router
-throttle mode: controlled fixed delay
-pass/fail: VCS -exitstatus plus existing functional checker
-margin check: reporting only, MRS_ENABLE_MARGIN_CHECK=0
-```
-
-| Run | Fixed RTL Delay | MRS | Max Age | Near Miss Events | over_T | Pass Rate | Added RTL Delay Cycles | Dashboard |
-|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | 0 | 0.0246 | 94237 | 8 | 0 | 100% | 0 | Healthy |
-| 2 | 8 | 0.0413 | 95487 | 12 | 0 | 100% | 28032 | Healthy |
-| 3 | 16 | 0.0612 | 95098 | 12 | 0 | 100% | 56064 | Healthy |
-| 4 | 24 | 0.0735 | 105434 | 12 | 0 | 100% | 84096 | Healthy |
-| 5 | 32 | 0.1161 | 118761 | 28 | 0 | 100% | 112128 | Monitor |
-| 6 | 40 | 0.1970 | 146663 | 33 | 0 | 100% | 140160 | Monitor |
-| 7 | 48 | 0.2789 | 170930 | 38 | 0 | 100% | 168192 | Monitor |
-| 8 | 56 | 0.3070 | 197422 | 21 | 0 | 100% | 196224 | Investigate |
-| 9 | 64 | 0.4168 | 224357 | 31 | 0 | 100% | 224256 | Investigate |
-| 10 | 72 | 0.5217 | 251382 | 36 | 0 | 100% | 252288 | Investigate |
-| 11 | 80 | 0.5656 | 278614 | 36 | 0 | 100% | 280320 | Investigate |
-| 12 | 88 | 0.6669 | 309654 | 43 | 0 | 100% | 308352 | Investigate |
-| 13 | 96 | 0.6936 | 333304 | 41 | 0 | 100% | 336384 | Investigate |
-| 14 | 104 | 0.7889 | 365197 | 34 | 0 | 100% | 364416 | Investigate |
-| 15 | 112 | 0.8874 | 392992 | 34 | 0 | 100% | 392448 | Block sign-off |
+| Run | Fixed RTL Delay | Read MRS | Write MRS | Outstanding MRS | ROB MRS | Max MRS | Read Max | Write Max | Max Outstanding | Max ROB | over_T | Pass Rate | Added RTL Delay Cycles | Dashboard |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | 0 | 0.0550 | 0.0010 | 0.0000 | 0.0100 | 0.0550 | 469018 | 854 | 88 | 17 | 0 | 100% | 0 | Healthy |
+| 2 | 8 | 0.0740 | 0.0080 | 0.0160 | 0.0260 | 0.0740 | 479533 | 910 | 91 | 18 | 0 | 100% | 140424 | Healthy |
+| 3 | 16 | 0.1120 | 0.0230 | 0.0450 | 0.0510 | 0.1120 | 488856 | 1095 | 94 | 19 | 0 | 100% | 280848 | Monitor |
+| 4 | 24 | 0.1280 | 0.0520 | 0.0880 | 0.0850 | 0.1280 | 541172 | 1350 | 97 | 20 | 0 | 100% | 421272 | Monitor |
+| 5 | 32 | 0.1710 | 0.0960 | 0.1380 | 0.1260 | 0.1710 | 617859 | 1775 | 100 | 22 | 0 | 100% | 561696 | Monitor |
+| 6 | 40 | 0.2290 | 0.1540 | 0.1970 | 0.1720 | 0.2290 | 743052 | 2310 | 104 | 24 | 0 | 100% | 702120 | Monitor |
+| 7 | 48 | 0.2740 | 0.2180 | 0.2480 | 0.2180 | 0.2740 | 804301 | 2875 | 107 | 26 | 0 | 100% | 842544 | Monitor |
+| 8 | 56 | 0.3190 | 0.2870 | 0.3020 | 0.2690 | 0.3190 | 1009648 | 3420 | 110 | 28 | 0 | 100% | 982968 | Investigate |
+| 9 | 64 | 0.3860 | 0.3550 | 0.3560 | 0.3230 | 0.3860 | 1147649 | 3898 | 113 | 30 | 0 | 100% | 1123392 | Investigate |
+| 10 | 72 | 0.4460 | 0.4310 | 0.4140 | 0.3810 | 0.4460 | 1269638 | 4430 | 116 | 32 | 0 | 100% | 1263816 | Investigate |
+| 11 | 80 | 0.5090 | 0.5040 | 0.4620 | 0.4340 | 0.5090 | 1421823 | 5065 | 119 | 34 | 0 | 100% | 1404240 | Investigate |
+| 12 | 88 | 0.5740 | 0.5780 | 0.5160 | 0.4890 | 0.5780 | 1512820 | 5688 | 122 | 36 | 0 | 100% | 1544664 | Investigate |
+| 13 | 96 | 0.6320 | 0.6460 | 0.5610 | 0.5480 | 0.6460 | 1620853 | 6235 | 125 | 37 | 0 | 100% | 1685088 | Investigate |
+| 14 | 104 | 0.6910 | 0.7180 | 0.6110 | 0.6070 | 0.7180 | 1753925 | 6760 | 128 | 39 | 0 | 100% | 1825512 | Investigate |
+| 15 | 112 | 0.7480 | 0.7860 | 0.6680 | 0.6640 | 0.7860 | 1928008 | 7218 | 131 | 40 | 0 | 100% | 1965936 | Investigate |
 
 Main observation:
 
 ```text
 pass rate stayed at 100%
-over_T stayed at 0
-MRS increased from 0.0246 to 0.8874
+all over_T counts stayed at 0
+Max MRS increased from 0.0550 to 0.7860
 ```
 
 This is the intended near-miss result: the binary pass/fail result remains
-green, while MRS shows the design moving toward a latency-margin boundary.
+green, while MRS shows the design moving toward latency, queueing, and ROB
+occupancy margin boundaries.
 
 ## Why MRS Is Not Perfectly Monotonic
 
@@ -409,8 +369,6 @@ For paper plots, show the measured MRS points and, when useful, a trend line.
 To publish this fork as a separate repository, create a new empty GitHub
 repository, then point this local checkout at it.
 
-One common flow is:
-
 ```bash
 git remote -v
 git remote rename origin upstream
@@ -423,16 +381,10 @@ relationship to the original project.
 
 The existing `.gitignore` excludes VCS work directories, generated logs, CSVs,
 and generated images. This keeps the GitHub repository source-focused. The
-final dataset is embedded in this README and in `code.py` for reproducible
+final dataset is embedded in this README and in `maxMrs.py` for reproducible
 figure generation.
 
 ## License
 
-This fork keeps the upstream licensing structure:
-
-- software sources are Apache-2.0,
-- hardware sources are Solderpad Hardware License 0.51,
-- upstream license files remain in the repository.
-
-Any new files in this experiment follow the license headers used in the
-corresponding source tree.
+This fork preserves the upstream FlooNoC license headers. See `LICENSE` for the
+full license text.

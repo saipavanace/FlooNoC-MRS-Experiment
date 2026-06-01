@@ -57,6 +57,8 @@ def parse_log(log_path: Path, records: dict) -> None:
                 prefix = {
                     "ReadLatency": "read",
                     "WriteLatency": "write",
+                    "OutstandingDepth": "outstanding",
+                    "RobOccupancy": "rob_occupancy",
                     "Throttle": "throttle",
                     "RTLThrottle": "throttle",
                 }.get(metric, metric.lower())
@@ -97,13 +99,18 @@ def write_csv(records: list, out_path: Path) -> None:
 
 
 def add_global_mrs(records: dict) -> None:
-    """Add the maximum block MRS seen in each log to all records from that log."""
+    """Add maximum monitor/log MRS values across all parsed boundaries."""
     global_by_source = {}
     for record in records.values():
-        block_mrs = record.get("block_mrs")
-        if isinstance(block_mrs, (int, float)):
-            source = record["source"]
-            global_by_source[source] = max(global_by_source.get(source, 0.0), float(block_mrs))
+        monitor_mrs = 0.0
+        for key, value in record.items():
+            if key in ("global_mrs",):
+                continue
+            if (key == "block_mrs" or key.endswith("_mrs")) and isinstance(value, (int, float)):
+                monitor_mrs = max(monitor_mrs, float(value))
+        record["block_mrs"] = max(float(record.get("block_mrs", 0.0)), monitor_mrs)
+        source = record["source"]
+        global_by_source[source] = max(global_by_source.get(source, 0.0), record["block_mrs"])
 
     for record in records.values():
         record["global_mrs"] = global_by_source.get(record["source"], 0.0)
